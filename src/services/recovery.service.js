@@ -6,6 +6,7 @@ import smsQueue from "../queues/sms.queue.js"
 import pushQueue from "../queues/push.queue.js"
 
 import { PROCESSING_TIMEOUT } from "../config/recovery.config.js";
+const HEARTBEAT_INTERVAL = 10 * 1000;
 
 const channelQueues = {
     email: emailQueue,
@@ -26,7 +27,7 @@ export const recoverStuckDeliveries = async() =>{
     const stuckDeliveries = await DeliveryLog.find({
         channel: { $in : ["email","sms","push"]},
         status:"processing",
-        processingAt: {$lt: cutofftime}
+        leaseExpiresAt: {$lt: new Date()}
     });
 
     for(const delivery of stuckDeliveries){
@@ -44,12 +45,14 @@ export const recoverStuckDeliveries = async() =>{
             {
                 _id: delivery._id,
                 status: "processing",
-                processingAt: {$lt: cutofftime}
+                leaseExpiresAt: {$lt: new Date()}
             },
             {
                 $set:{
                     status: "pending",
                     processingAt: null,
+                    leaseExpiresAt: null,
+                    workerId: null,
                     error: "Recovered after processing timeout"
                 }
             },

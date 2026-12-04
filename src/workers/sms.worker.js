@@ -5,6 +5,11 @@ import DeliveryLog from "../models/delivery-log.model.js";
 import { sendSMS } from "../providers/sms.provider.js";
 import { updateNotificationStatus } from "../modules/notifications/notification-status.service.js";
 
+import { PROCESSING_TIMEOUT } from "../config/recovery.config.js";
+import { startHeartbeat } from "../services/heartbeat.service.js";
+
+const workerId = `sms-worker-${process.pid};`
+
 const smsWorker = new Worker(
   "sms-queue",
   async (job) => {
@@ -41,6 +46,9 @@ const smsWorker = new Worker(
         {
             $set: {
                 status: "processing",
+                processingAt: new Date(),
+                leaseExpiresAt:new Date(Date.now() + PROCESSING_TIMEOUT),
+                workerId,
                 error: null
             }
         },
@@ -56,6 +64,10 @@ const smsWorker = new Worker(
             reason: "Already processing or delivered"
         };
     }
+    const stopHeartbeat = startHeartbeat(
+      claimedDelivery._id,
+      workerId
+    );
 
     await updateNotificationStatus(notificationId);
 
@@ -77,7 +89,10 @@ const smsWorker = new Worker(
           $set: {
             status: "sent",
             provider: result.provider,
-            error: null
+            error: null,
+            processingAt: null,
+            leaseExpiresAt:null,
+            workerId: null
           }
         }
       );
@@ -94,17 +109,24 @@ const smsWorker = new Worker(
           {
               notificationId,
               channel: "sms",
-              status: "processing"
+              status: "processing",
+              workerId
           },
           {
               $set: {
                   status: "pending",
+                  processingAt: null,
+                  leaseExpiresAt: null,
+                  workerId: null,
                   error: error.message
               }
           }
-      );
+        );
 
-      throw error;
+        throw error;
+    }
+    finally{
+      stopHeartbeat();
     }
   },
   {

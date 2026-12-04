@@ -4,10 +4,18 @@ import { Worker } from "bullmq";
 import redisConnection from "../config/redis.js";
 import Notification from "../models/notification.model.js";
 import DeliveryLog from "../models/delivery-log.model.js";
-import { updateNotificationStatus } from "../modules/notifications/notification-status.service.js";
+
+import {
+    updateNotificationStatus
+} from "../modules/notifications/notification-status.service.js";
 
 import { sendEmail } from "../providers/email.provider.js";
 import { moveToDLQ } from "../services/dlq.service.js";
+
+import { PROCESSING_TIMEOUT } from "../config/recovery.config.js";
+import { startHeartbeat } from "../services/heartbeat.service.js";
+
+const workerId = `email-worker-${process.pid}`;
 
 const emailWorker = new Worker(
     "email-queue",
@@ -25,6 +33,7 @@ const emailWorker = new Worker(
             throw new Error("Notification not found");
         }
 
+        // Ensure DeliveryLog exists
         await DeliveryLog.updateOne(
             { notificationId, channel: "email" },
             {
@@ -37,6 +46,7 @@ const emailWorker = new Worker(
             { upsert: true }
         );
 
+        // Atomically claim the delivery
         const claimedDelivery = await DeliveryLog.findOneAndUpdate(
             {
                 notificationId,
@@ -47,6 +57,8 @@ const emailWorker = new Worker(
                 $set: {
                     status: "processing",
                     processingAt: new Date(),
+                    leaseExpiresAt: new Date(Date.now() + PROCESSING_TIMEOUT),
+                    workerId,
                     error: null
                 }
             },
@@ -54,7 +66,10 @@ const emailWorker = new Worker(
         );
 
         if (!claimedDelivery) {
-            console.log("Email already processing or delivered. Skipping:", job.id);
+            console.log(
+                "Email already processing or delivered. Skipping:",
+                job.id
+            );
 
             return {
                 success: true,
@@ -63,9 +78,17 @@ const emailWorker = new Worker(
             };
         }
 
-        await updateNotificationStatus(notificationId);
+        // Start heartbeat after successfully claiming delivery
+        const stopHeartbeat = startHeartbeat(
+            claimedDelivery._id,
+            workerId
+        );
 
         try {
+            await updateNotificationStatus(notificationId);
+
+            // TEMPORARY: Heartbeat testing delay. Remove after testing.
+            await new Promise(resolve => setTimeout(resolve, 45000));
 
             const result = await sendEmail({
                 recipientId,
@@ -78,19 +101,29 @@ const emailWorker = new Worker(
                 throw new Error("Email delivery failed");
             }
 
-            await DeliveryLog.updateOne(
+            // Mark delivery as sent only if this worker still owns it
+            const updateResult = await DeliveryLog.updateOne(
                 {
                     notificationId,
-                    channel: "email"
+                    channel: "email",
+                    status: "processing",
+                    workerId
                 },
                 {
                     $set: {
                         status: "sent",
                         provider: result.provider,
-                        error: null
+                        error: null,
+                        processingAt: null,
+                        leaseExpiresAt: null,
+                        workerId: null
                     }
                 }
             );
+
+            if (updateResult.modifiedCount === 0) {
+                throw new Error("Email delivery lease ownership lost");
+            }
 
             await updateNotificationStatus(notificationId);
 
@@ -101,21 +134,31 @@ const emailWorker = new Worker(
         } catch (error) {
             console.log("Email attempt failed:", error.message);
 
+            // Release the delivery only if this worker still owns it
             await DeliveryLog.updateOne(
                 {
                     notificationId,
                     channel: "email",
-                    status: "processing"
+                    status: "processing",
+                    workerId
                 },
                 {
                     $set: {
                         status: "pending",
+                        processingAt: null,
+                        leaseExpiresAt: null,
+                        workerId: null,
                         error: error.message
                     }
                 }
             );
 
+            await updateNotificationStatus(notificationId);
+
             throw error;
+
+        } finally {
+            stopHeartbeat();
         }
     },
 
@@ -125,10 +168,12 @@ const emailWorker = new Worker(
     }
 );
 
+// Job completed
 emailWorker.on("completed", (job) => {
     console.log(`Email job ${job.id} completed`);
 });
 
+// Job failed
 emailWorker.on("failed", async (job, error) => {
     if (!job) return;
 
@@ -152,12 +197,16 @@ emailWorker.on("failed", async (job, error) => {
         await DeliveryLog.updateOne(
             {
                 notificationId: job.data.notificationId,
-                channel: "email"
+                channel: "email",
+                status: { $in: ["pending", "failed"] }
             },
             {
                 $set: {
                     status: "failed",
-                    error: error.message
+                    error: error.message,
+                    processingAt: null,
+                    leaseExpiresAt: null,
+                    workerId: null
                 }
             }
         );
@@ -165,7 +214,10 @@ emailWorker.on("failed", async (job, error) => {
         await updateNotificationStatus(job.data.notificationId);
 
     } catch (dlqError) {
-        console.error("Email DLQ processing failed:", dlqError.message);
+        console.error(
+            "Email DLQ processing failed:",
+            dlqError.message
+        );
     }
 });
 

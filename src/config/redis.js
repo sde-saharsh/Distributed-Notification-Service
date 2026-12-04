@@ -10,7 +10,7 @@ redisConnection.on("connect", ()=>{
     console.log("Redis connected successfully");
 });
 
-redisConnection.on("error", ()=>{
+redisConnection.on("error", (error)=>{
     console.error("Redis connection error:", error.message);
 });
 

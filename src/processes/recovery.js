@@ -12,7 +12,7 @@ const startRecoveryProcess = async() => {
     try {
 
         await connectDB();
-        console.log("Recovery Process Standard");
+        console.log("Recovery Process Started");
         
         const runRecovery = async() => {
             if(isRunning) return ;

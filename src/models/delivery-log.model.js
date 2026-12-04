@@ -33,6 +33,15 @@ const deliveryLogSchema = new mongoose.Schema(
     processingAt: {
       type: Date,
       default: null
+    },
+    leaseExpiresAt: {
+      type: Date,
+      default: null
+    },
+
+    workerId: {
+        type: String,
+        default: null
     }
   },
   { timestamps: true }
