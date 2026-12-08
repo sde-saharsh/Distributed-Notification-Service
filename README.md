@@ -26,35 +26,9 @@ Sending a notification inside the request cycle ties API latency to the slowest 
 The API responds fast, regardless of provider speed.
 Failures are retried, not dropped.
 Retried or replayed jobs never produce duplicate deliveries.
-Architecture
- Client
-   |
-   v
-+-----------+   1. write notification + outbox event   +-----------+
-|  API      | ---------------------------------------> |  MongoDB  |
-|  (Express)|                                          |           |
-+-----------+                                          +-----------+
-                                                             |
-                                          2. outbox relay polls unpublished events
-                                                             v
-                                                       +-----------+
-                                                       |  BullMQ   |
-                                                       |  (Redis)  |
-                                                       +-----------+
-                                                         |       |
-                                          3. consume     |       | 5. retries exhausted
-                                                         v       v
-                                                  +----------+  +-----------------+
-                                                  | Worker   |  | Dead-Letter     |
-                                                  | (idempo- |  | Queue (DLQ)     |
-                                                  |  tent)   |  +-----------------+
-                                                  +----------+
-                                                       |
-                                          4. deliver   v
-                                                +---------------+
-                                                | Provider      |
-                                                | (email/SMS/..)|
-                                                +---------------+
+
+![alt text](image.png)
+
 Key design decisions
 Problem	Approach	Why
 Slow API under load	Queue-based async delivery (BullMQ + Redis)	API latency no longer depends on providers
