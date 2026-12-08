@@ -88,7 +88,7 @@ const emailWorker = new Worker(
             await updateNotificationStatus(notificationId);
 
             // TEMPORARY: Heartbeat testing delay. Remove after testing.
-            await new Promise(resolve => setTimeout(resolve, 45000));
+            await new Promise(resolve => setTimeout(resolve, 100000));
 
             const result = await sendEmail({
                 recipientId,
